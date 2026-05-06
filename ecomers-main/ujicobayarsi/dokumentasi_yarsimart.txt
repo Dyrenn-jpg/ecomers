@@ -1,128 +1,121 @@
 ================================================================================
 DOKUMENTASI SISTEM YARSIMART — E-COMMERCE ANALYTICS & AI PREDICTION
-Versi: 6.0 (April 2026 — Shopee Real-Time + Daily Rotation)
+Versi: 7.0 (Mei 2026 — Login VCard + Rumus Prediksi Keranjang Terpisah)
 ================================================================================
 
-Aplikasi  : YarsiMart (Shopee Indonesia Analytics Dashboard)
-Tech Stack: Python 3 (Flask), SQLite 3 (PRAGMA WAL), Vanilla JS, Chart.js 4
-AI        : Google Gemini AI (gemini-2.0-flash, gemini-1.5-flash, gemini-flash-latest)
-            + Local Fallback Engine (data cadangan offline)
-Sumber    : Snapshot katalog Shopee (5000 produk = 50 kategori × 100 toko)
-            + endpoint search publik Shopee (best-effort, di-cache harian)
-
-
-================================================================================
-0. RINGKASAN PERUBAHAN VERSI 6.0
-================================================================================
-1. **Top Trending** sekarang real-time dari Shopee, terbatas pada katalog kita
-   (default 50 produk per hari). Daftar BERGANTI OTOMATIS setiap hari mengikuti
-   pola popularitas Shopee.
-2. **Produk Terlaris** juga real-time dan rotasi harian, fokus pada estimasi
-   penjualan harian Shopee.
-3. **Prediksi keranjang** (label "Potensi Tinggi" berbasis ATC rate) **TETAP
-   DIPERTAHANKAN** sebagai akselerator estimasi penjualan.
-4. **Views bulan ini** kini otomatis bertambah ketika user mengklik produk
-   atau melakukan pencarian — disimpan di kolom `month_views` dan auto-reset
-   tiap awal bulan.
-5. **Search** sekarang mengembalikan SEMUA produk yang cocok (mis. ketik
-   "hijab" → 168 hijab tampil, bukan dibatasi 50).
-6. **Chatbot fallback** diperluas: setiap error Gemini (403/429/500/timeout/
-   API-key leaked, dll) otomatis dialihkan ke jawaban lokal (`local_fallback_reply`)
-   yang mengakses langsung 5000 produk + data SQLite. User TIDAK PERNAH lagi
-   melihat pesan error dari chatbot.
+Aplikasi   : YarsiMart (Shopee Indonesia Analytics Dashboard + Toko Live)
+Tech Stack : Python 3 (Flask), SQLite 3 (PRAGMA WAL), Vanilla JS, Chart.js 4
+AI         : Google Gemini AI (gemini-2.0-flash, gemini-1.5-flash,
+             gemini-flash-latest) + Local Fallback Engine (offline)
+Sumber data: Snapshot katalog Shopee (5000 produk = 50 kategori × 100 toko)
+             + endpoint search publik Shopee (best-effort, di-cache harian)
 
 
 ================================================================================
-1. STRUKTUR PROYEK
+0. RINGKASAN PERUBAHAN VERSI 7.0  (← BAGIAN BARU, BACA DULU)
 ================================================================================
-ecomers/
-├── generate_data.py               # generator katalog dummy 5000 produk
-├── products_data.py               # OUTPUT: PRODUCTS dict (5000 entri)
+1. **Rumus prediksi KERANJANG sekarang BERBEDA dari rumus prediksi PENJUALAN.**
+   - Sebelumnya: bobot token cart = `views_per_sale_ratio // 2` (memakai rasio
+     beli yang sama). Akibatnya kalau ratio kecil (<= 2) bobot cart ≡ bobot
+     beli — token cart dan token beli jadi kembar.
+   - Sekarang: ditambahkan rasio terpisah `views_per_cart_ratio = views_lalu /
+     keranjang_lalu`. Bobot cart = `cart_ratio // 2`, bobot buy = `sale_ratio`.
+     Karena `cart_rate` (1.5%–12%) > `sales_conversion`, maka selalu
+     `cart_ratio < sale_ratio` ⇒ `cart_weight < buy_weight` (jaminan tidak
+     pernah identik).
+   - `predict_product()` sekarang mengembalikan field tambahan:
+       last_month_carts, cart_conversion_rate, predicted_carts,
+       predicted_carts_daily, predicted_carts_weekly, views_per_cart_ratio.
+   - Halaman *Prediksi AI* di admin kini menampilkan DUA blok rumus terpisah
+     (warna merah untuk penjualan, oranye untuk keranjang) + ringkasan
+     `buy_weight > cart_weight ⇒ token cart ≠ token beli`.
+
+2. **Halaman login didesain ulang menjadi VCARD dua-panel.**
+   - Panel kiri : informasi tentang YarsiMart (brand, headline, statistik
+     5000/50/100, fitur Search Live, Prediksi Beli & Keranjang Terpisah,
+     Chatbot AI 2-Lapis). Background gradient oranye (mode pengguna) atau ungu
+     (mode admin).
+   - Panel kanan : form login & register (tab pengguna/admin).
+   - Responsive: di layar < 880px panel kiri "tergeser" ke atas dan fitur
+     panjang disembunyikan agar form tetap dapat fokus.
+
+3. **Dokumentasi (file ini) ditulis ulang lengkap**: struktur DB, struktur file,
+   query SQL, daftar endpoint API, library yang dipakai, cara pengambilan data,
+   dan rumus prediksi (penjualan + keranjang).
+
+
+================================================================================
+1. STRUKTUR PROYEK (FILE-BY-FILE)
+================================================================================
+ecomers-main/
+├── generate_data.py               Generator katalog dummy 5000 produk
+│                                   ▸ Output: products_data.py (di-import oleh
+│                                     app.py via importlib)
+├── products_data.py               OUTPUT generator → dict PRODUCTS (5000 entri)
+│                                   Schema per entri:
+│                                     name, cat, store, price,
+│                                     last_month_views, last_month_sales,
+│                                     last_month_revenue, current_month_views,
+│                                     sp_qty, sp_rev, rating
 └── ujicobayarsi/
-    ├── app.py                     # Flask backend (REST API + Gemini chat)
-    ├── shopee_realtime.py         # NEW: scoring & integrasi Shopee real-time
-    ├── yarsimart.db               # SQLite database (auto-created)
-    ├── dokumentasi_yarsimart.txt  # FILE INI
+    ├── app.py                     Flask backend — semua route + logic prediksi
+    ├── shopee_realtime.py         Modul integrasi Shopee real-time
+    │                                ▸ shopee_trending_pids()
+    │                                ▸ shopee_bestseller_pids()
+    │                                ▸ try_fetch_shopee_keyword()
+    │                                ▸ daily_estimated_sales()
+    ├── yarsimart.db               SQLite DB (auto-created saat init_db)
+    ├── dokumentasi_yarsimart.txt  FILE INI — dokumentasi user-facing
     ├── templates/
-    │   └── index.html             # SPA entry (4 tab: Beranda/Prediksi/Analitik/Produk)
-    └── static/
-        ├── css/style.css          # styling
-        └── js/
-            ├── data.js            # Mirror PRODUCTS untuk frontend (5270 lines)
-            └── app.js             # Logic UI, prediksi client-side, chatbot
+    │   ├── login.html             Login VCard (sidebar info kiri + form kanan)
+    │   ├── index.html             SPA admin (4 tab: Beranda/Prediksi/Analitik/
+    │   │                          Produk + tab Keranjang)
+    │   └── user.html              Dashboard pengguna (search/cart/buy)
+    ├── static/
+    │   ├── css/style.css          Styling global (admin & user dashboard)
+    │   └── js/
+    │       ├── app.js             Logic UI admin (Prediksi AI, formula, charts)
+    │       ├── data.js            Mirror PRODUCTS untuk frontend (5270 baris)
+    │       └── user.js            Logic dashboard pengguna
+    ├── .shopee_cache/             Cache hasil fetch Shopee per kategori per
+    │                                hari (dibuat otomatis)
+    └── __pycache__/               Bytecode Python (auto-generated)
 
 
 ================================================================================
-2. ALUR KERJA SISTEM (END-TO-END WORKFLOW)
+2. STACK & LIBRARY YANG DIPAKAI
 ================================================================================
+Backend (Python — semuanya stdlib + 1 paket eksternal):
+  - flask                          Web framework (route + jsonify + template)
+  - sqlite3                        Database engine (stdlib)
+  - hashlib                        SHA256 untuk password hashing & rotation
+                                    deterministik
+  - secrets                        Secret key generator (stdlib)
+  - urllib.request / urllib.error  HTTP client untuk Shopee API + Gemini API
+                                    (sengaja stdlib — tidak butuh `requests`)
+  - importlib.util                 Dynamic import products_data.py
+  - functools.wraps                Decorator login_required
+  - datetime, math, json, re, os   Stdlib utilitas
 
-[USER] ──(ketik kata kunci di search bar)──▶ [Frontend app.js]
-                                                  │
-                                                  │ POST /api/search {query}
-                                                  ▼
-                                       [Backend Flask /api/search]
-                                                  │
-                                                  ├─▶ match_products(query)  (semua produk match)
-                                                  │
-                                                  ├─▶ INSERT searches              (log query)
-                                                  ├─▶ UPSERT product_tokens        (tokens++, search_count++,
-                                                  │                                  month_views++)
-                                                  ├─▶ INSERT search_product_log
-                                                  └─▶ UPSERT keyword_counts        (per-kata)
-                                                  │
-                                                  ▼
-                                          JSON {results: [...]}
-                                                  │
-                                                  ▼
-                                  Frontend tampilkan SEMUA produk yang match
+Frontend (CDN / vanilla):
+  - Chart.js 4                     Grafik analitik (cdn.jsdelivr.net)
+  - HTML/CSS/Vanilla JS            Tidak ada framework JS (bundle-free)
+  - Google Fonts: Space Grotesk    Font angka di kartu KPI
 
-
-[USER] ──(klik kartu produk)──▶ openPrediction(pid) di app.js
-                                       │
-                                       │ POST /api/action {pid, action:'view'}
-                                       ▼
-                          [Backend] increment views & month_views
-                                       │
-                                       │ GET /api/predict/<pid>
-                                       ▼
-                          predict_product(pid) + predict_from_search(pid)
-                          ─ cmv_total = cmv_base + month_views
-                          ─ growth = cmv_total / lmv
-                          ─ pred_sales = lms × growth
-                          ─ + boost dari token/CTR/ATC rate
-                                       │
-                                       ▼
-                          Frontend menampilkan prediksi
-                          (Views Bulan Ini = base + Aktivitas Anda)
-
-
-[BACKGROUND] setInterval(refreshDashboard, 15000)
-        │
-        ├──▶ GET /api/trending?limit=50
-        │     └─▶ shopee_trending_pids()  ← daily-rotation + Shopee live boost
-        │
-        ├──▶ GET /api/bestsellers?limit=10
-        │     └─▶ shopee_bestseller_pids() ← weighted sales rate + cart prediction
-        │
-        ├──▶ GET /api/keywords (Top 15 kata kunci)
-        └──▶ GET /api/stats   (total_searches, total_tokens, dll)
-
-
-[USER] ──(ketik di chatbot)──▶ POST /api/chat {message, history}
-                                       │
-                                       ▼
-                          Backend kumpulkan context (DB + katalog)
-                                       │
-                          ┌────────────┼────────────┐
-                          ▼                         ▼
-                Coba 3 model Gemini       (semua gagal/error apa pun)
-                          │                         │
-                          ▼                         ▼
-                 reply dari Gemini       local_fallback_reply()
-                                                  │ ─ deteksi keyword
-                                                  │ ─ ambil data Shopee + DB
-                                                  ▼
-                                         reply markdown lokal
+AI / External:
+  - Google Generative Language API
+      URL  : https://generativelanguage.googleapis.com/v1beta/models/
+             {model}:generateContent
+      Auth : header `x-goog-api-key`
+      Models di-coba berurutan: gemini-2.0-flash → gemini-1.5-flash →
+        gemini-flash-latest
+  - Shopee Public Search API (best-effort, no-auth)
+      URL  : https://shopee.co.id/api/v4/search/search_items
+             ?keyword=<kw>&by=sales&limit=20&newest=0&order=desc
+             &page_type=search&version=2
+      Header User-Agent + Referer; di-cache per (kw, hari) di
+      `.shopee_cache/kw_<kw>_<YYYY-MM-DD>.json`. Jika gagal (anti-bot/timeout)
+      sistem otomatis `live_boost = 0` — bukan error.
 
 
 ================================================================================
@@ -130,23 +123,26 @@ ecomers/
 ================================================================================
 Database default berada di `ujicobayarsi/yarsimart.db`. Mode `PRAGMA
 journal_mode=WAL` digunakan supaya banyak request bisa membaca/menulis paralel.
+Semua tabel di-create / di-migrate di `init_db()` (app.py).
 
 ──────────────────────────────────────────────────────────────────────────
 TABEL 1: searches
 ──────────────────────────────────────────────────────────────────────────
-Setiap pencarian yang dilakukan user dicatat di sini.
+Setiap pencarian yang dilakukan user dicatat di sini (per-user sejak v6.x).
 
   Kolom         Tipe                  Keterangan
   -------------------------------------------------------------------------
   id            INTEGER PRIMARY KEY   Auto-increment
   query         TEXT NOT NULL         Kata yang diketik user
   result_count  INTEGER               Jumlah produk yang cocok
+  user_id       INTEGER               id user (nullable; 0 = anonim)
+  username      TEXT                  username user (cache)
   created_at    DATETIME              Waktu pencarian (ISO)
 
 ──────────────────────────────────────────────────────────────────────────
 TABEL 2: product_tokens
 ──────────────────────────────────────────────────────────────────────────
-Counter aktivitas user per produk. Inilah inti dari "real-time prediction".
+Counter aktivitas user per produk. Inilah inti "real-time prediction".
 
   Kolom            Tipe                  Keterangan
   -------------------------------------------------------------------------
@@ -154,19 +150,24 @@ Counter aktivitas user per produk. Inilah inti dari "real-time prediction".
   tokens           INTEGER  default 0    Setiap kali muncul di hasil cari +1
   search_count     INTEGER  default 0    Sama dengan tokens (alias historis)
   views            INTEGER  default 0    Klik 'Prediksi' / kartu → +1
-  cart_adds        INTEGER  default 0    Tambahkan ke keranjang → +1
-  sales            INTEGER  default 0    Checkout 'buy' → +1
-  month_views      INTEGER  default 0    [BARU] Aktivitas user bulan berjalan
+  cart_adds        INTEGER  default 0    Tambah ke keranjang → +1 (× qty)
+  sales            INTEGER  default 0    Checkout 'buy' → +1 (× qty)
+  month_views      INTEGER  default 0    Aktivitas bulan berjalan, dipakai
+                                          predict_product() untuk growth_rate
                                           - search match  +1
                                           - klik produk   +1
-                                          - cart          +2
-                                          - buy           +3
-  last_month_key   TEXT                  [BARU] 'YYYY-MM' marker; auto-reset
-                                          month_views saat bulan ganti
+                                          - cart          +cart_token_weight
+                                          - buy           +buy_token_weight
+  month_clicks     INTEGER  default 0    Klik produk bulan ini (UI breakdown)
+  month_carts      INTEGER  default 0    Cart action bulan ini (UI breakdown)
+  month_buys       INTEGER  default 0    Buy action bulan ini (UI breakdown)
+  last_month_key   TEXT                  'YYYY-MM' marker; auto-reset semua
+                                          counter month_* saat bulan ganti
   last_searched    DATETIME              Waktu interaksi terakhir
 
-  Migrasi otomatis: kolom `month_views` & `last_month_key` di-tambahkan via
-  ALTER TABLE saat startup bila DB lama tidak punya kolom tsb.
+  Migrasi otomatis: kolom month_views, last_month_key, month_clicks,
+  month_carts, month_buys ditambahkan via ALTER TABLE saat startup bila DB
+  lama tidak punya kolom tsb (kompatibel dengan deploy lama).
 
 ──────────────────────────────────────────────────────────────────────────
 TABEL 3: keyword_counts
@@ -191,180 +192,418 @@ Relasi many-to-many search → produk untuk audit & analitik.
   product_id    TEXT                  Produk yang muncul di hasil
   created_at    DATETIME              Timestamp
 
+──────────────────────────────────────────────────────────────────────────
+TABEL 5: users
+──────────────────────────────────────────────────────────────────────────
+Akun login (admin & pengguna). Password disimpan sebagai SHA256 hash
+dengan prefix "yarsimart::" sebagai salt aplikasi.
+
+  Kolom            Tipe                 Keterangan
+  -------------------------------------------------------------------------
+  id               INTEGER PRIMARY KEY  Auto-increment
+  username         TEXT UNIQUE NOT NULL Login id
+  password_hash    TEXT NOT NULL        SHA256("yarsimart::"+password)
+  role             TEXT default 'user'  'user' atau 'admin'
+  display_name     TEXT                 Nama tampilan
+  created_at       DATETIME             Waktu daftar
+
+  Seed otomatis (init_db) — 2 akun demo:
+    admin / admin123  (role = admin, display = "Admin YarsiMart")
+    user  / user123   (role = user,  display = "Pengguna Demo")
+
+──────────────────────────────────────────────────────────────────────────
+TABEL 6: cart_log
+──────────────────────────────────────────────────────────────────────────
+Log waktu untuk aksi cart/buy — dipakai di window 1 jam / 24 jam pada
+admin dashboard "Keranjang".
+
+  Kolom         Tipe                  Keterangan
+  -------------------------------------------------------------------------
+  id            INTEGER PRIMARY KEY   Auto-increment
+  product_id    TEXT NOT NULL         Produk yang di-cart / di-buy
+  user_id       INTEGER               id user (nullable)
+  username      TEXT                  username user (cache)
+  qty           INTEGER  default 1    Jumlah unit
+  action        TEXT     default 'add'  'add' (cart) atau 'buy'
+  created_at    DATETIME              Timestamp
+
+  Index: idx_cart_log_pid (product_id), idx_cart_log_created (created_at).
+
+──────────────────────────────────────────────────────────────────────────
+TABEL 7: view_log
+──────────────────────────────────────────────────────────────────────────
+Log waktu untuk klik produk — dipakai di rangkuman aktivitas user.
+
+  Kolom         Tipe                  Keterangan
+  -------------------------------------------------------------------------
+  id            INTEGER PRIMARY KEY   Auto-increment
+  product_id    TEXT NOT NULL         Produk yang dilihat
+  user_id       INTEGER               id user (nullable)
+  username      TEXT                  username user (cache)
+  created_at    DATETIME              Timestamp
+
+  Index: idx_view_log_user (user_id), idx_view_log_created (created_at).
+
 
 ================================================================================
 4. KATALOG PRODUK (5000 ENTRY)
 ================================================================================
-File `products_data.py` (root repo, ~1.3 MB) berisi dictionary `PRODUCTS`:
+File `products_data.py` (~1.3 MB) berisi dictionary `PRODUCTS`. Schema:
 
     PRODUCTS = {
       "P0001": {
-        "name": "Voal Premium Hijab",
-        "cat":  "Hijab",
-        "store":"Aero Street",
-        "price": 106000,
-        "last_month_views":  7796,    # views bulan lalu (lmv)
-        "last_month_sales":  45,      # terjual bulan lalu (lms)
-        "last_month_revenue":4770000, # revenue bulan lalu
-        "current_month_views": 2972,  # baseline cmv (akan ditambah month_views)
-        "sp_qty": 540,                # total terjual di Shopee (umur produk)
-        "sp_rev": 57240000,           # total revenue di Shopee
-        "rating": 4.0
+        "name":               "Voal Premium Hijab",
+        "cat":                "Hijab",
+        "store":              "Aero Street",
+        "price":              106000,        # IDR
+        "last_month_views":   7796,          # lmv  (untuk konversi & growth)
+        "last_month_sales":   45,            # lms  (rumus penjualan)
+        "last_month_revenue": 4770000,       # lmr  (untuk display)
+        "current_month_views":2972,          # cmv_baseline (sebelum aktivitas
+                                             #              user lokal)
+        "sp_qty":             540,           # total terjual sepanjang umur
+                                             # produk di Shopee
+        "sp_rev":             57240000,      # total revenue di Shopee
+        "rating":             4.0
       },
-      ...
+      …
     }
 
-Mirror frontend di `static/js/data.js` memakai key tersingkat (`n`,`c`,`s`,`pr`,
-`lmv`,`lms`,`cmv`,`sp_qty`,`sp_rev`,`rt`) supaya payload kecil.
+CATATAN: jumlah keranjang bulan kemarin (last_month_carts) TIDAK disimpan
+di katalog; ia di-derive on-the-fly dengan `_last_month_cart_count(pid) =
+last_month_views × cart_rate_baseline_shopee` (lihat §5).
 
-50 kategori × 100 toko = 5000 entri. Generator: `generate_data.py`.
+Mirror frontend di `static/js/data.js` memakai key tersingkat
+(`n`,`c`,`s`,`pr`,`lmv`,`lms`,`cmv`,`sp_qty`,`sp_rev`,`rt`) supaya payload
+kecil. 50 kategori × 100 toko = 5000 entri. Generator: `generate_data.py`.
 
 
 ================================================================================
-5. RUMUS & PERHITUNGAN PREDIKSI
+5. RUMUS & PERHITUNGAN PREDIKSI  (★ BAGIAN INTI)
 ================================================================================
 
-A. RUMUS UTAMA — Prediksi Penjualan Bulan Ini (predict_product)
 ──────────────────────────────────────────────────────────────────────────
-   month_views_user  = month_views (kolom DB, 0 jika user belum interaksi)
+A. RUMUS 1 — PREDIKSI PENJUALAN (predict_product, untuk SALES)
+──────────────────────────────────────────────────────────────────────────
+   month_views_user  = month_views (kolom DB; 0 jika user belum interaksi)
    cmv_total         = current_month_views (baseline) + month_views_user
+   conversion_sales  = last_month_sales / last_month_views        # %
    growth_rate       = cmv_total / last_month_views
-   conversion_rate   = last_month_sales / last_month_views
+   growth_pct        = (growth_rate - 1) × 100
+
    predicted_sales   = round( last_month_sales × growth_rate )
    predicted_daily   = round( predicted_sales / 30 )
    predicted_weekly  = round( predicted_sales / 4 )
    predicted_revenue = predicted_sales × price
-   growth_pct        = (growth_rate - 1) × 100
 
-Label tren:
-   > 50%  : "Sangat Meningkat" 🟢
-   > 10%  : "Meningkat" 🟢
-   ±10%   : "Stabil" 🟡
-   < -10% : "Menurun" 🟠
-   < -30% : "Sangat Menurun" 🔴
+Label tren (dari growth_pct):
+   > 50%   "Sangat Meningkat" 🟢
+   > 10%   "Meningkat"        🟢
+   ±10%    "Stabil"           🟡
+   < -10%  "Menurun"          🟠
+   < -30%  "Sangat Menurun"   🔴
 
-➜ Implikasi: setiap kali user search "hijab" atau klik produk, `month_views_user`
-   bertambah, `cmv_total` ikut naik, `predicted_sales` ikut naik secara real-time.
-
-B. RUMUS BOOST PENCARIAN (predict_from_search)
 ──────────────────────────────────────────────────────────────────────────
-   ctr        = (views    / tokens) × 100
-   atc_rate   = (cart_adds/ tokens) × 100
-   sales_rate = (sales    / tokens) × 100
+B. RUMUS 2 — PREDIKSI KERANJANG  (★ BERBEDA DARI PENJUALAN ★)
+──────────────────────────────────────────────────────────────────────────
+Permintaan bisnis: "rumus keranjang harus berbeda dari rumus pembelian
+karena cart ≠ transaksi". Implementasi (di app.py, fungsi terkait):
 
-   share_pasar = tokens / TOTAL_TOKENS_DB
+   _shopee_baseline_cart_rate(pid)          # 0.5%-12%, deterministik dari
+                                            # hash(pid)+rating+sp_qty
+   _last_month_cart_count(pid)
+       = max(1, int(last_month_views × cart_rate / 100))
+
+   conversion_cart   = last_month_carts / last_month_views        # %
+   predicted_carts   = round( last_month_carts × growth_rate )
+   predicted_carts_daily  = round( predicted_carts / 30 )
+   predicted_carts_weekly = round( predicted_carts / 4 )
+
+Catatan: conversion_cart > conversion_sales karena cart_rate > sales_rate.
+
+──────────────────────────────────────────────────────────────────────────
+C. BOBOT TOKEN PER-AKSI USER  (yang membuat predict naik real-time)
+──────────────────────────────────────────────────────────────────────────
+Setiap aksi user diterjemahkan ke "kontribusi ke month_views" dengan bobot
+yang BERBEDA agar tidak menumpuk identik:
+
+   _views_per_sale_ratio(pid) = max(1, last_month_views // last_month_sales)
+   _views_per_cart_ratio(pid) = max(1, last_month_views // last_month_carts)
+                                # selalu < views_per_sale_ratio
+
+   bobot view  = 1
+   bobot cart  = max(1, _views_per_cart_ratio(pid) // 2)        # rumus cart
+   bobot buy   = max(1, _views_per_sale_ratio(pid))             # rumus beli
+
+   ⇒  bobot buy > bobot cart selalu (jaminan token cart ≠ token beli).
+
+Contoh nyata (P0001 — Voal Premium Hijab):
+   lmv=7796  lms=45   lmc=682
+   sale_ratio = 7796/45  = 173 → buy_weight  = 173
+   cart_ratio = 7796/682 = 11  → cart_weight = 5
+   1× klik  → +1 ke month_views
+   1× cart  → +5 ke month_views   (bukan +173!)
+   1× buy   → +173 ke month_views
+
+──────────────────────────────────────────────────────────────────────────
+D. RUMUS BOOST PENCARIAN (predict_from_search) — fitur "Potensi Tinggi"
+──────────────────────────────────────────────────────────────────────────
+Dipertahankan dari versi sebelumnya untuk akselerator estimasi penjualan
+ketika sebuah produk banyak masuk keranjang tapi belum banyak dibeli:
+
+   ctr        = (views     / tokens) × 100
+   atc_rate   = (cart_adds / tokens) × 100
+   sales_rate = (sales     / tokens) × 100
+
+   share_pasar  = tokens / TOTAL_TOKENS_DB
    search_boost = 1.0 + share_pasar × 5
    if ctr      > 5%   → search_boost += 0.5
-   if atc_rate > 2%   → search_boost += 1.0           ← prediksi keranjang
-   if atc_rate > 2% and sales_rate < 1%
-                      → label_prediksi = "Potensi Tinggi"
+   if atc_rate > 2%   → search_boost += 1.0
+   if atc_rate > 2% and sales_rate < 1% → label_prediksi = "Potensi Tinggi"
 
    boosted_monthly = predicted_sales × search_boost
 
-➜ "Prediksi keranjang" yaitu deteksi produk yang banyak dimasukkan keranjang
-   tapi belum banyak dibeli — diberi label "Potensi Tinggi" + boost 1.0×.
-   Fitur ini DIPERTAHANKAN sesuai permintaan user agar estimasi penjualan
-   lebih cepat naik.
-
-C. SKOR TRENDING SHOPEE REAL-TIME (shopee_realtime.py)
+──────────────────────────────────────────────────────────────────────────
+E. SKOR TRENDING SHOPEE REAL-TIME (shopee_realtime.py)
 ──────────────────────────────────────────────────────────────────────────
    base_pop   = log1p(sp_qty)×60 + log1p(sp_rev)×8 + rating×5
    base_sales = sp_qty / 365                              # estimasi harian
    rotation   = 0.5 + sha256(today + salt + pid)[:12]/0xFFF...   # 0.5–1.5
    user_boost = (tokens/total_tokens)×5 + views×0.05
-   live_boost = log1p(item_sold) / log1p(total_sold) bila berhasil scrape
+   live_boost = log1p(item_sold) / log1p(total_sold) bila Shopee fetch sukses
 
-   Trending  = (base_pop × 1.0) × rotation × (1+user_boost) × (1+live_boost)
-   Bestseller= (base_pop × 0.4 + base_sales × 12) × rotation × … × …
+   trending   = (base_pop × 1.0) × rotation × (1+user_boost) × (1+live_boost)
+   bestseller = (base_pop × 0.4 + base_sales × 12) × rotation × … × …
 
-➜ Karena `rotation` di-seed dengan TANGGAL HARI INI, daftar trending dan
-   bestseller AKAN BERGANTI OTOMATIS setiap hari. Tidak perlu cron.
+Karena `rotation` di-seed dengan TANGGAL HARI INI, daftar trending dan
+bestseller AKAN BERGANTI OTOMATIS setiap hari tanpa cron.
 
-D. SHOPEE LIVE FETCH (best-effort)
 ──────────────────────────────────────────────────────────────────────────
-   Endpoint    : https://shopee.co.id/api/v4/search/search_items
-   Parameter   : keyword=<kategori>, by=sales, limit=20
-   Auth        : tidak ada (public)
-   Cache       : .shopee_cache/<keyword>_<YYYY-MM-DD>.json (per kategori per hari)
-   Fallback    : bila gagal (anti-bot, jaringan, dll) → live_boost = 0,
-                 jadi sistem tetap pakai daily rotation + baseline + user boost.
-
-➜ Default `use_shopee_live=true`. Bisa dimatikan via query
-   `/api/trending?use_live=0` jika dev mode tidak butuh akses internet.
-
-E. ESTIMASI PENJUALAN HARIAN SHOPEE
+F. SHOPEE LIVE FETCH (best-effort, fallback ke baseline)
 ──────────────────────────────────────────────────────────────────────────
-   daily_estimated_sales(p, meta) = base_sales × rotation × (1 + user_boost)
-                                  ≈ (sp_qty / 365) × faktor_hari
+   Endpoint  : https://shopee.co.id/api/v4/search/search_items
+   Parameter : keyword=<kategori>, by=sales, limit=20
+   Auth      : tidak ada (public)
+   Cache     : .shopee_cache/<keyword>_<YYYY-MM-DD>.json (per kategori per hari)
+   Fallback  : bila gagal (anti-bot, jaringan, dll) → live_boost = 0,
+               sistem tetap pakai daily rotation + baseline + user boost.
+
+Dikontrol via query `/api/trending?use_live=0` jika dev mode tanpa internet.
 
 
 ================================================================================
-6. DAFTAR API ENDPOINT (Flask)
+6. DAFTAR LENGKAP API ENDPOINT (Flask, app.py)
 ================================================================================
-GET  /                          Render index.html (SPA)
 
-POST /api/search                Body: {"query": "..."}
-                                 ▸ Cari produk (return SEMUA yang match)
-                                 ▸ Update searches, product_tokens, keyword_counts
-                                 ▸ Tambah month_views +1 untuk tiap match
-                                 Response: {query, count, results[], search_id, message}
+──────── HALAMAN (HTML) ─────────────────────────────────────────────────
+GET  /                              Redirect: tergantung session.
+                                    - belum login → /login
+                                    - admin       → /admin
+                                    - user        → /user
+GET  /login                         Render templates/login.html (VCard).
+GET  /admin    [auth=admin]         Render index.html (SPA admin).
+GET  /user     [auth=user/admin]    Render user.html (dashboard pengguna).
+
+──────── AUTH ──────────────────────────────────────────────────────────
+GET  /api/me                        Status login (boolean + user info).
+GET  /api/me/activity?limit=50      Aktivitas (search/view/cart/buy)
+                                    user yang sedang login.
+POST /api/login   {username,password,role}
+                                    Validasi hash + set session.
+                                    role 'user' = harus role=user;
+                                    role 'admin' = harus role=admin.
+POST /api/register {username,password,display_name}
+                                    Buat akun pengguna (role=user).
+POST /api/logout                    Clear session.
+
+──────── KATALOG / SEARCH / TRENDING ───────────────────────────────────
+POST /api/search    {query}
+                                    INSERT searches; UPSERT product_tokens
+                                    (tokens++ + search_count++ + month_views++);
+                                    INSERT search_product_log; UPSERT
+                                    keyword_counts. Return SEMUA produk match.
 
 GET  /api/trending?limit=50&use_live=1
-                                 ▸ Top N trending real-time Shopee dari katalog
-                                 ▸ Skor = baseline × daily_rotation × (1+user_boost) × (1+live)
-                                 ▸ Daftar berganti tiap hari otomatis
-                                 Response: {trending[], day, source, count}
+                                    Top trending real-time Shopee (rotasi
+                                    harian + baseline + user_boost).
 
 GET  /api/bestsellers?limit=10&use_live=1
-                                 ▸ Top N produk terlaris hari ini (Shopee)
-                                 ▸ Termasuk shopee_daily_est & label_prediksi
-                                 Response: {bestsellers[], day, source, count}
+                                    Top bestseller hari ini, termasuk
+                                    `shopee_daily_est` & `label_prediksi`.
 
-GET  /api/keywords               Top 15 kata kunci dari keyword_counts
-GET  /api/stats                  Statistik global (total_searches, total_tokens, dll)
-GET  /api/predict/<pid>          Prediksi lengkap satu produk (cmv augmented user)
+GET  /api/keywords                  Top 15 kata dari keyword_counts.
+GET  /api/stats                     Statistik global (counts).
+
+──────── PREDIKSI ──────────────────────────────────────────────────────
+GET  /api/predict/<pid>             Prediksi LENGKAP satu produk:
+                                    - field penjualan: predicted_sales,
+                                      predicted_daily, predicted_weekly,
+                                      predicted_revenue, conversion_rate,
+                                      views_per_sale_ratio, buy_token_weight
+                                    - field keranjang: predicted_carts,
+                                      predicted_carts_daily, predicted_carts_weekly,
+                                      cart_conversion_rate, last_month_carts,
+                                      views_per_cart_ratio, cart_token_weight
+                                    - breakdown user: user_breakdown.{clicks,
+                                      carts, buys, view_token, cart_token,
+                                      buy_token, total_token}
+                                    - boost search: ctr, atc_rate, sales_rate,
+                                      label_prediksi, pred_monthly,
+                                      cart_base_shopee, cart_rate_combined
+
 GET  /api/predict_all?cat=&store=&page=1&per_page=100
-                                 Prediksi paginated semua produk
-GET  /api/category_summary       Aggregasi per kategori (untuk Tabel 1–4 Analitik)
-GET  /api/store_summary          Aggregasi per toko
+                                    Prediksi paginated semua produk.
+GET  /api/category_summary          Aggregasi per kategori.
+GET  /api/store_summary             Aggregasi per toko.
 
-POST /api/action                 Body: {"pid":..., "action":"view"|"cart"|"buy"}
-                                 ▸ Increment counter (& month_views: view+1, cart+2, buy+3)
+──────── AKSI USER (yang menggerakkan prediksi real-time) ──────────────
+POST /api/action  {pid, action: 'view'|'cart'|'buy', qty?}
+                                    Increment counter sesuai aksi:
+                                      view → views++,    month_views += 1
+                                      cart → cart_adds++, month_views +=
+                                              cart_token_weight × qty
+                                      buy  → sales++,    month_views +=
+                                              buy_token_weight × qty
+                                    + INSERT view_log/cart_log untuk window 1j/24j.
 
-POST /api/reset                  Reset semua tabel (kecuali katalog)
+──────── ANALITIK KERANJANG (admin) ────────────────────────────────────
+GET  /api/cart_stats?limit=20       Live + baseline Shopee fiktif.
+                                    Mengembalikan totals user, window 1j/24j,
+                                    dan top produk by aktivitas user.
+GET  /api/cart_recent?limit=…       Log 1 jam terakhir + agregasi.
 
-POST /api/chat                   Body: {"message":"...", "history":[...]}
-                                 ▸ Coba 3 model Gemini berurutan
-                                 ▸ Jika SEMUA gagal → fallback lokal
-                                 ▸ Status: "ok" | "local"
-                                 ▸ User tidak pernah dapat 5xx error
-
-
-================================================================================
-7. ALUR FRONTEND (static/js/app.js)
-================================================================================
-Halaman   : SPA dengan 4 tab (Beranda / Prediksi / Analitik / Produk)
-Init      : window.onload → fillSelect, renderKPI, renderAllProducts,
-            refreshDashboard (setiap 15 detik)
-
-Fungsi penting:
-  performSearch()      Kirim query ke /api/search, render SEMUA hasil di grid
-  showSuggestions()    Auto-complete on-the-fly dari PRODUCTS object
-  refreshDashboard()   Pull /api/stats, /api/keywords, /api/trending, /api/bestsellers
-  openPrediction(pid)  Pindah ke tab Prediksi & render data live
-  renderPrediction()   POST 'view' → GET /api/predict/<pid> → render kartu
-                       (gunakan cmv dari server, bukan data.js statis)
-  renderTrending()     Render top 10 trending dengan badge LIVE Shopee
-  renderBestsellers()  Render bestseller dengan label_prediksi & shopee_daily_est
-  renderAnalytics()    Render 4 tabel + 4 chart Chart.js
-  sendMsg()            Chatbot — ke /api/chat, fallback ke local jika reply error
-
-Catatan: variable `PRODUCTS` di data.js memakai short keys (n,c,s,pr,…).
-Kolom prediksi yang dipakai dari server menang: lmv, lms, cmv, cmv_user.
+──────── CHATBOT / RESET ───────────────────────────────────────────────
+POST /api/chat    {message, history[]}
+                                    1. Coba Gemini 3 model berurutan;
+                                    2. Jika semua gagal → local_fallback_reply.
+                                    User TIDAK PERNAH dapat 5xx error.
+POST /api/reset                     DELETE searches, search_product_log,
+                                    keyword_counts, cart_log, view_log;
+                                    UPDATE product_tokens SET semua kolom
+                                    counter = 0.
 
 
 ================================================================================
-8. CHATBOT — STRATEGI 2-LAPIS (TIDAK PERNAH GAGAL)
+7. CONTOH QUERY SQL YANG DIPAKAI BACKEND
+================================================================================
+(Kode aktual ada di app.py; di sini contoh untuk reference.)
+
+-- ① Cek/upsert token saat search
+INSERT INTO product_tokens
+  (product_id, tokens, search_count, last_searched, month_views, last_month_key)
+  VALUES (?, 1, 1, ?, 1, ?)
+ON CONFLICT(product_id) DO UPDATE SET
+  tokens = tokens + 1,
+  search_count = search_count + 1,
+  last_searched = ?,
+  month_views = CASE WHEN last_month_key = ?
+                     THEN COALESCE(month_views,0) + 1
+                     ELSE 1 END,
+  last_month_key = ?;
+
+-- ② Update saat aksi 'cart' (qty dikirim user)
+UPDATE product_tokens
+   SET cart_adds   = cart_adds + ?,
+       month_carts = COALESCE(month_carts,0) + ?,
+       month_views = COALESCE(month_views,0) + ?,   -- weight_added (cart_weight×qty)
+       last_month_key = ?
+ WHERE product_id = ?;
+
+-- ③ Update saat aksi 'buy'
+UPDATE product_tokens
+   SET sales      = sales + ?,
+       month_buys = COALESCE(month_buys,0) + ?,
+       month_views = COALESCE(month_views,0) + ?,   -- weight_added (buy_weight×qty)
+       last_month_key = ?
+ WHERE product_id = ?;
+
+-- ④ Reset month_* saat bulan ganti (di _get_month_views)
+UPDATE product_tokens
+   SET month_views=0, month_clicks=0, month_carts=0, month_buys=0,
+       last_month_key = ?
+ WHERE product_id = ?;
+
+-- ⑤ Stats global
+SELECT COUNT(*) FROM searches;
+SELECT COALESCE(SUM(tokens),0) FROM product_tokens;
+SELECT COUNT(*) FROM keyword_counts;
+SELECT COUNT(*) FROM product_tokens WHERE tokens > 0;
+
+-- ⑥ Window 1 jam / 24 jam (cart_log & searches) — admin Keranjang
+SELECT COUNT(*) FROM cart_log
+  WHERE action = 'add'
+    AND datetime(created_at) >= datetime('now','-1 day');
+SELECT COUNT(*) FROM cart_log
+  WHERE action = 'buy'
+    AND datetime(created_at) >= datetime('now','-1 hour');
+
+-- ⑦ Aktivitas user untuk modal profile pengguna
+SELECT id, query, result_count, created_at
+  FROM searches
+ WHERE user_id = ?
+ ORDER BY id DESC
+ LIMIT ?;
+
+SELECT product_id, qty, action, created_at
+  FROM cart_log
+ WHERE user_id = ?
+ ORDER BY id DESC
+ LIMIT ?;
+
+
+================================================================================
+8. ALUR DATA END-TO-END (USER LOGIN → SEARCH → CART/BUY → PREDIKSI LIVE)
+================================================================================
+
+[Login VCard]
+   ↓ POST /api/login {username,password,role}
+   ↓ Validasi: SELECT id,role,password_hash,display_name FROM users WHERE username=?
+   ↓ Cek hash_pw(password) == password_hash
+   ↓ session.user_id, session.role, session.username, session.display_name
+   ↓ Redirect: admin→/admin, user→/user
+
+[/user] (templates/user.html + static/js/user.js)
+   1. User ketik kata di search bar
+        → POST /api/search {query}
+        → Backend: match_products(query)
+                    INSERT searches (user_id,username,query,result_count)
+                    UPSERT product_tokens (tokens,search_count,month_views++)
+                    INSERT search_product_log
+                    UPSERT keyword_counts
+        → Frontend render kartu produk
+
+   2. User klik kartu produk
+        → POST /api/action {pid, action:'view'}
+        → Backend: views++ ; month_views += 1 ; INSERT view_log
+
+   3. User tambah ke keranjang
+        → POST /api/action {pid, action:'cart', qty}
+        → Backend: cart_adds += qty
+                    month_carts += qty
+                    month_views += cart_token_weight × qty
+                    INSERT cart_log (action='add')
+
+   4. User checkout / klik beli
+        → POST /api/action {pid, action:'buy', qty}
+        → Backend: sales += qty
+                    month_buys += qty
+                    month_views += buy_token_weight × qty
+                    INSERT cart_log (action='buy')
+
+[/admin]  (templates/index.html + static/js/app.js)
+   • Tab "Beranda"     → /api/stats /api/keywords /api/trending /api/bestsellers
+   • Tab "Prediksi AI" → /api/predict/<pid> (auto-refresh 5 detik) →
+                          renderPrediction → injectFormulaIntoPrediction
+                          (2 blok: rumus penjualan + rumus keranjang) +
+                          injectCartDataIntoPrediction (cart Shopee + user)
+   • Tab "Analitik"    → /api/category_summary /api/store_summary
+   • Tab "Keranjang"   → /api/cart_stats /api/cart_recent
+   • Tab "Produk"      → /api/predict_all (paginated)
+   • Chat              → POST /api/chat (Gemini → fallback lokal)
+
+
+================================================================================
+9. CHATBOT — STRATEGI 2-LAPIS
 ================================================================================
 Lapis 1: GOOGLE GEMINI (online)
   Header   : x-goog-api-key + Content-Type: application/json
@@ -380,58 +619,86 @@ Lapis 2: LOCAL FALLBACK (offline, selalu jalan)
                1. inner loop: kalau error, lanjut ke model berikutnya
                2. outer try/except: kalau ada exception tak terduga, fallback dipanggil
   Fungsi   : local_fallback_reply(user_message, stats)
-  Logic    : keyword matching pada user_message →
-               "terlaris/bestseller/laku" → top 5 by sp_rev
-               "mahal/premium/termahal"   → top 5 by price (desc)
-               "murah/terjangkau/hemat"   → top 5 by price (asc)
-               "pendapatan/revenue/omzet" → total qty/revenue 5000 produk
-               "trending/populer"          → ringkasan stats
-               "prediksi/forecast/proyeksi"→ panggil predict_product untuk match
-               "toko/store/seller"         → cari nama toko spesifik
-               <kategori>                  → top 5 produk kategori tsb
-               <produk>                    → detail satu produk (predict)
-               default                     → daftar bantuan
+  Logic    : keyword matching pada user_message → balas dari katalog 5000 produk
+               "terlaris/bestseller" → top 5 by sp_rev
+               "mahal/premium"       → top 5 by price desc
+               "murah/hemat"         → top 5 by price asc
+               "pendapatan/omzet"    → total qty/revenue 5000 produk
+               "trending/populer"    → ringkasan stats
+               "prediksi/forecast"   → predict_product untuk produk match
+               "toko/store"          → cari toko spesifik
+               <kategori>            → top 5 produk kategori tsb
+               <nama produk>         → detail satu produk (predict)
+               default               → daftar bantuan
 
 Output: HTML ber-bold + footnote "Mode data cadangan aktif"
 
 
 ================================================================================
-9. CARA MENJALANKAN APLIKASI
+10. CARA MENJALANKAN APLIKASI (LOCAL DEV)
 ================================================================================
 PRA-SYARAT:
   - Python 3.10+
-  - Tidak butuh virtualenv tersendiri, tapi disarankan
+  - pip
+  - Tidak butuh Node.js (frontend vanilla, CDN Chart.js)
 
 INSTALASI:
   $ pip install flask
-  $ # opsional: requests (saat ini modul shopee_realtime memakai urllib stdlib)
+  $ # opsional: tidak butuh `requests` — modul shopee_realtime pakai urllib
 
 JALANKAN:
   $ cd ujicobayarsi
   $ python3 app.py
-  → http://127.0.0.1:5000
+  → server: http://127.0.0.1:5000
+  → halaman login VCard otomatis muncul.
 
-CATATAN PENTING — API KEY GEMINI:
-  API key di app.py (`AIzaSy...XLE`) saat ini dilaporkan leaked oleh Google
-  ("Your API key was reported as leaked"). Ganti dengan key baru dari
-  https://aistudio.google.com/app/apikey untuk mengaktifkan kembali Gemini.
-  Jika tidak diganti, chatbot OTOMATIS pakai mode lokal — tetap berfungsi penuh.
+AKUN DEMO:
+  Pengguna → user  / user123
+  Admin    → admin / admin123
+
+CATATAN — API KEY GEMINI:
+  API key di app.py mungkin di-mark "leaked" oleh Google. Ganti dengan key
+  baru dari https://aistudio.google.com/app/apikey untuk mengaktifkan
+  kembali Gemini. Jika tidak diganti, chatbot otomatis pakai mode lokal —
+  fitur lain TETAP berfungsi penuh.
+
+RESET DATA:
+  Klik tombol "Reset DB" di /admin → Beranda, atau curl:
+    $ curl -X POST http://127.0.0.1:5000/api/reset
+
+
+================================================================================
+11. CHANGELOG SINGKAT
+================================================================================
+v7.0 (Mei 2026)
+  - Rumus prediksi keranjang dipisah dari rumus prediksi penjualan.
+  - Halaman login redesign jadi VCard dua-panel (info kiri + form kanan).
+  - Dokumentasi (file ini) ditulis ulang lengkap.
+
+v6.0 (April 2026)
+  - Top trending real-time dari Shopee (rotasi harian).
+  - Prediksi keranjang label "Potensi Tinggi" tetap dipertahankan.
+  - month_views auto-bertambah saat user search/click/cart.
+  - Search return SEMUA produk match (bukan dibatasi 50).
+  - Chatbot fallback lokal di setiap error Gemini.
+
+v5.x dan sebelumnya
+  - Versi awal: SQLite + Flask + Chart.js + Gemini chatbot.
 
 
 ================================================================================
-10. RINGKASAN SUMBER DATA
+12. RINGKASAN SUMBER DATA
 ================================================================================
-Sumber                              Cara pengolahan                       Disimpan di
-──────────────────────────────────────────────────────────────────────────────
-Snapshot katalog Shopee (5000)      generate_data.py → products_data.py   memory + data.js
-Endpoint search publik Shopee       try_fetch_shopee_keyword (24h cache)  .shopee_cache/
-Daily seed (today + pid + salt)     SHA256 → 0.5–1.5 multiplier           runtime
-Aktivitas user (search/click/cart)  /api/search & /api/action             SQLite tabel
-                                                                           product_tokens
-Statistik & log                     /api/* + Chart.js                     SQLite tabel
-                                                                           searches, keyword_counts,
-                                                                           search_product_log
+1. products_data.py            5000 produk fashion Shopee (snapshot)
+2. yarsimart.db                aktivitas live user (search, view, cart, buy)
+3. Shopee public API           top items per kategori (best-effort, harian)
+4. Gemini API                  jawaban chatbot natural-language
+5. Local fallback engine       jawaban offline saat Gemini gagal/leaked
+
+Semua sumber di atas dipakai bersamaan oleh /api/predict/<pid> sehingga
+prediksi penjualan & keranjang yang ditampilkan di /admin selalu adalah
+gabungan: katalog + DB live + rotasi harian Shopee + boost search.
 
 ================================================================================
-SELESAI — DOKUMENTASI YARSIMART V6.0
+END OF DOCUMENT
 ================================================================================

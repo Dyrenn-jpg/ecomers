@@ -804,8 +804,10 @@ function injectCartDataIntoPrediction(searchPred){
 }
 
 // ══════════════════════════════════════════════
-// Tampilkan rumus prediksi + breakdown kontribusi user
-// (views_bulan_kemarin / penjualan_bulan_kemarin = rasio)
+// Tampilkan dua RUMUS PREDIKSI yang berbeda + breakdown kontribusi user.
+//   • Rumus 1 (PEMBELIAN): views_lalu / beli_lalu  →  bobot token beli
+//   • Rumus 2 (KERANJANG): views_lalu / cart_lalu  →  bobot token cart
+// Token beli ≠ token cart agar prediksi keduanya tidak menumpuk identik.
 // ══════════════════════════════════════════════
 function injectFormulaIntoPrediction(sp){
   const host=document.getElementById("rev-pred");
@@ -813,7 +815,11 @@ function injectFormulaIntoPrediction(sp){
   const existing=document.getElementById("formula-pred-block");
   const lmv=sp.last_month_views||0;
   const lms=sp.last_month_sales||0;
-  const ratio=sp.views_per_sale_ratio||1;
+  const lmc=sp.last_month_carts||0;
+  const saleRatio=sp.views_per_sale_ratio||1;
+  const cartRatio=sp.views_per_cart_ratio||1;
+  const convSale=(sp.conversion_rate!=null)?sp.conversion_rate:0;
+  const convCart=(sp.cart_conversion_rate!=null)?sp.cart_conversion_rate:0;
   const cw=sp.cart_token_weight||1;
   const bw=sp.buy_token_weight||1;
   const br=sp.user_breakdown||{clicks:0,carts:0,buys:0,view_token:0,cart_token:0,buy_token:0,total_token:0};
@@ -821,32 +827,50 @@ function injectFormulaIntoPrediction(sp){
   const cmvBase=sp.current_month_views_base||0;
   const cmv=sp.current_month_views||(cmvBase+cmvUser);
   const ps=sp.predicted_sales||0;
+  const pc=sp.predicted_carts||0;
   const block=`
     <div id="formula-pred-block" style="background:linear-gradient(135deg,#eef2ff 0%,#f5f3ff 100%);border:1.5px solid #c7d2fe;border-radius:14px;padding:1rem;margin-bottom:1rem">
       <h4 style="font-size:.92rem;margin-bottom:.7rem;color:#4338ca;display:flex;align-items:center;gap:.4rem">
         🧮 Rumus Prediksi <span style="font-size:.6rem;background:#4338ca;color:#fff;padding:2px 6px;border-radius:99px">LIVE</span>
+        <span style="font-size:.6rem;background:#0ea5e9;color:#fff;padding:2px 6px;border-radius:99px">2 RUMUS BERBEDA</span>
       </h4>
-      <div style="background:#fff;border-radius:10px;padding:.7rem;margin-bottom:.7rem;font-family:'Space Grotesk',monospace;font-size:.78rem;line-height:1.7;color:#1f2937">
-        <div><b style="color:#4338ca">Rasio Bulan Kemarin</b> = views_lalu / beli_lalu = <b>${fmtN(lmv)}</b> / <b>${fmtN(lms)}</b> = <b style="color:#dc2626">${fmtN(ratio)}</b> views per 1 beli</div>
-        <div style="margin-top:.3rem"><b style="color:#4338ca">Bobot Token</b> · view = +1 · cart = +${fmtN(cw)} · <b>buy = +${fmtN(bw)}</b></div>
-        <div style="margin-top:.3rem"><b style="color:#4338ca">Views Bulan Ini</b> = baseline (<b>${fmtN(cmvBase)}</b>) + aktivitas user (<b>${fmtN(cmvUser)}</b>) = <b style="color:#16a34a">${fmtN(cmv)}</b></div>
-        <div style="margin-top:.3rem"><b style="color:#4338ca">Prediksi Beli</b> = beli_lalu × (views_skrg / views_lalu) = <b>${fmtN(lms)}</b> × (${fmtN(cmv)} / ${fmtN(lmv)}) = <b style="color:#dc2626;font-size:.95rem">${fmtN(ps)}</b> unit</div>
+
+      <!-- Rumus 1: PENJUALAN -->
+      <div style="background:#fff;border-radius:10px;padding:.7rem;margin-bottom:.55rem;font-family:'Space Grotesk',monospace;font-size:.78rem;line-height:1.7;color:#1f2937;border-left:3px solid #dc2626">
+        <div style="font-size:.7rem;font-weight:700;color:#dc2626;margin-bottom:.25rem">📈 RUMUS 1 — PREDIKSI PENJUALAN</div>
+        <div><b style="color:#4338ca">Rasio Konversi Beli</b> = views_lalu / beli_lalu = <b>${fmtN(lmv)}</b> / <b>${fmtN(lms)}</b> = <b style="color:#dc2626">${fmtN(saleRatio)}</b> views per 1 beli (${convSale}%)</div>
+        <div style="margin-top:.25rem"><b style="color:#4338ca">Bobot Token Beli</b> · view = +1 · <b>buy = +${fmtN(bw)}</b></div>
+        <div style="margin-top:.25rem"><b style="color:#4338ca">Prediksi Beli</b> = beli_lalu × (views_skrg / views_lalu) = <b>${fmtN(lms)}</b> × (${fmtN(cmv)} / ${fmtN(lmv)}) = <b style="color:#dc2626;font-size:.95rem">${fmtN(ps)}</b> unit</div>
       </div>
+
+      <!-- Rumus 2: KERANJANG (BERBEDA dari penjualan) -->
+      <div style="background:#fff;border-radius:10px;padding:.7rem;margin-bottom:.7rem;font-family:'Space Grotesk',monospace;font-size:.78rem;line-height:1.7;color:#1f2937;border-left:3px solid #f59e0b">
+        <div style="font-size:.7rem;font-weight:700;color:#c2410c;margin-bottom:.25rem">🛒 RUMUS 2 — PREDIKSI KERANJANG (rumus berbeda dari beli)</div>
+        <div><b style="color:#c2410c">Rasio Konversi Cart</b> = views_lalu / cart_lalu = <b>${fmtN(lmv)}</b> / <b>${fmtN(lmc)}</b> = <b style="color:#f59e0b">${fmtN(cartRatio)}</b> views per 1 cart (${convCart}%)</div>
+        <div style="margin-top:.25rem"><b style="color:#c2410c">Bobot Token Cart</b> · view = +1 · <b>cart = +${fmtN(cw)}</b> &nbsp;<span style="color:var(--text3);font-size:.7rem">(pakai rasio cart, bukan rasio beli)</span></div>
+        <div style="margin-top:.25rem"><b style="color:#c2410c">Prediksi Cart</b> = cart_lalu × (views_skrg / views_lalu) = <b>${fmtN(lmc)}</b> × (${fmtN(cmv)} / ${fmtN(lmv)}) = <b style="color:#f59e0b;font-size:.95rem">${fmtN(pc)}</b> keranjang</div>
+      </div>
+
+      <div style="background:#f1f5f9;border-radius:10px;padding:.55rem .7rem;margin-bottom:.7rem;font-size:.74rem;color:#334155;line-height:1.55">
+        <b style="color:#4338ca">Views Bulan Ini</b> = baseline (<b>${fmtN(cmvBase)}</b>) + aktivitas user (<b>${fmtN(cmvUser)}</b>) = <b style="color:#16a34a">${fmtN(cmv)}</b>
+        &nbsp;·&nbsp; <b>buy_weight (${fmtN(bw)})</b> &gt; <b>cart_weight (${fmtN(cw)})</b> ⇒ token cart ≠ token beli.
+      </div>
+
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem">
         <div style="background:#fff;border:1px solid #c7d2fe;border-radius:10px;padding:.55rem;text-align:center">
           <div style="font-size:.62rem;color:var(--text3)">👁 KLIK USER</div>
           <div style="font-size:1rem;font-weight:800;color:#0ea5e9;font-family:'Space Grotesk'">${fmtN(br.clicks)}</div>
           <div style="font-size:.58rem;color:var(--text3)">+${fmtN(br.view_token)} token</div>
         </div>
-        <div style="background:#fff;border:1px solid #c7d2fe;border-radius:10px;padding:.55rem;text-align:center">
+        <div style="background:#fff;border:1px solid #fed7aa;border-radius:10px;padding:.55rem;text-align:center">
           <div style="font-size:.62rem;color:var(--text3)">🛒 CART USER</div>
           <div style="font-size:1rem;font-weight:800;color:#f59e0b;font-family:'Space Grotesk'">${fmtN(br.carts)}</div>
-          <div style="font-size:.58rem;color:var(--text3)">+${fmtN(br.cart_token)} token</div>
+          <div style="font-size:.58rem;color:var(--text3)">+${fmtN(br.cart_token)} token (×${fmtN(cw)})</div>
         </div>
-        <div style="background:#fff;border:1px solid #c7d2fe;border-radius:10px;padding:.55rem;text-align:center">
+        <div style="background:#fff;border:1px solid #bbf7d0;border-radius:10px;padding:.55rem;text-align:center">
           <div style="font-size:.62rem;color:var(--text3)">💳 BELI USER</div>
           <div style="font-size:1rem;font-weight:800;color:#16a34a;font-family:'Space Grotesk'">${fmtN(br.buys)}</div>
-          <div style="font-size:.58rem;color:var(--text3)">+${fmtN(br.buy_token)} token</div>
+          <div style="font-size:.58rem;color:var(--text3)">+${fmtN(br.buy_token)} token (×${fmtN(bw)})</div>
         </div>
         <div style="background:linear-gradient(135deg,#4338ca,#7c3aed);color:#fff;border-radius:10px;padding:.55rem;text-align:center">
           <div style="font-size:.62rem;opacity:.85">Σ TOKEN USER</div>
