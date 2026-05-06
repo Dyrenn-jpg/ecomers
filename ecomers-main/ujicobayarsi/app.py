@@ -237,12 +237,13 @@ def _month_key():
 def _views_per_sale_ratio(pid):
     """Rasio views_bulan_lalu / penjualan_bulan_lalu untuk produk.
 
-    Ini adalah "konversi terbalik" — rata-rata berapa views yang dibutuhkan
-    untuk menghasilkan 1 penjualan di bulan kemarin. Rasio ini dipakai sebagai
-    bobot dinamis ketika user beraksi:
-      • klik view  → token views += 1
-      • add to cart → token views += round(ratio × 0.5)  (sinyal niat beli)
-      • klik beli   → token views += round(ratio)        (sinyal terkuat)
+    Ini adalah "konversi terbalik" untuk PEMBELIAN — rata-rata berapa views
+    yang dibutuhkan untuk menghasilkan 1 penjualan di bulan kemarin. Dipakai
+    SEBAGAI BOBOT TOKEN PEMBELIAN saja (bukan keranjang).
+
+    Rumus prediksi penjualan:
+      conversion_sales = last_month_sales / last_month_views
+      predicted_sales  = last_month_sales × (cmv_total / last_month_views)
     """
     p = PRODUCTS.get(pid)
     if not p:
@@ -252,11 +253,56 @@ def _views_per_sale_ratio(pid):
     return max(1, lmv // lms)
 
 
+def _last_month_cart_count(pid):
+    """Estimasi jumlah keranjang bulan kemarin per produk.
+
+    Katalog `products_data.py` tidak menyimpan `last_month_carts` secara
+    eksplisit, jadi diestimasi: views_lalu × cart_rate Shopee baseline.
+    cart_rate berkisar 0.5%–12% (lihat `_shopee_baseline_cart_rate`).
+    """
+    p = PRODUCTS.get(pid)
+    if not p:
+        return 1
+    lmv = max(1, int(p.get("last_month_views") or 1))
+    rate = _shopee_baseline_cart_rate(pid) / 100.0  # 0.005..0.12
+    est = int(lmv * rate)
+    return max(1, est)
+
+
+def _views_per_cart_ratio(pid):
+    """Rasio views_bulan_lalu / keranjang_bulan_lalu (BUKAN penjualan).
+
+    Ini adalah "konversi terbalik" untuk KERANJANG — rata-rata berapa views
+    yang dibutuhkan untuk menghasilkan 1 keranjang di bulan kemarin. Karena
+    cart_rate (1.5%-12%) > sales_conversion (umumnya <5%), rasio ini lebih
+    kecil dari `_views_per_sale_ratio` → bobot token cart juga lebih kecil
+    dari token beli.
+
+    Rumus prediksi keranjang:
+      conversion_cart  = last_month_carts / last_month_views
+      predicted_carts  = last_month_carts × (cmv_total / last_month_views)
+    """
+    p = PRODUCTS.get(pid)
+    if not p:
+        return 1
+    lmv = max(1, int(p.get("last_month_views") or 1))
+    lmc = max(1, _last_month_cart_count(pid))
+    return max(1, lmv // lmc)
+
+
 def _cart_token_weight(pid):
-    return max(1, _views_per_sale_ratio(pid) // 2)
+    """Bobot token aksi 'cart' — pakai rasio views/cart (BUKAN views/sale).
+
+    Niat beli ≠ pembelian, jadi bobotnya lebih kecil: ratio_cart × 0.5
+    dibulatkan minimal 1. Karena ratio_cart < ratio_sale, jaminan
+    cart_weight < buy_weight selalu terpenuhi.
+    """
+    cart_ratio = _views_per_cart_ratio(pid)
+    return max(1, cart_ratio // 2)
 
 
 def _buy_token_weight(pid):
+    """Bobot token aksi 'buy' — pakai rasio views/sale (sinyal terkuat)."""
     return max(1, _views_per_sale_ratio(pid))
 
 
@@ -354,9 +400,20 @@ def _bump_month_views(pid, delta=1, conn=None):
 
 def predict_product(pid, month_views_override=None):
     """
-    Prediksi penjualan bulan ini berdasarkan data bulan lalu.
-    Rumus: predicted_sales = last_month_sales * (current_month_views / last_month_views)
-    Note: current_month_views = baseline_cmv + month_views_dari_aktivitas_user.
+    Prediksi PEMBELIAN dan KERANJANG bulan ini, berdasar data bulan lalu.
+
+    Dua rumus berbeda dipakai (sesuai permintaan: rumus cart ≠ rumus beli):
+
+      • Prediksi PENJUALAN (sales)
+          conversion_sales = last_month_sales / last_month_views
+          predicted_sales  = last_month_sales × (cmv_total / last_month_views)
+
+      • Prediksi KERANJANG (cart)
+          last_month_carts = last_month_views × cart_rate_baseline_shopee
+          conversion_cart  = last_month_carts / last_month_views
+          predicted_carts  = last_month_carts × (cmv_total / last_month_views)
+
+    cmv_total = current_month_views_baseline + aktivitas_user_bulan_ini.
     """
     p = PRODUCTS.get(pid)
     if not p:
@@ -380,7 +437,8 @@ def predict_product(pid, month_views_override=None):
         month_views_user = month_views_override
     cmv = cmv_base + month_views_user
 
-    conversion_rate = lms / lmv
+    # ── Rumus PENJUALAN ────────────────────────────────────────────────
+    conversion_rate = lms / lmv  # konversi penjualan
     growth_rate = cmv / lmv if lmv > 0 else 1.0
     growth_pct = round((growth_rate - 1) * 100, 1)
 
@@ -389,6 +447,14 @@ def predict_product(pid, month_views_override=None):
 
     predicted_daily = max(0, round(predicted_sales / 30))
     predicted_weekly = max(0, round(predicted_sales / 4))
+
+    # ── Rumus KERANJANG (RUMUS BERBEDA dari penjualan) ─────────────────
+    # Estimasi jumlah keranjang bulan lalu pakai cart_rate Shopee × views_lalu.
+    lmc = _last_month_cart_count(pid)
+    cart_conversion_rate = lmc / lmv  # konversi keranjang (≠ konversi penjualan)
+    predicted_carts = max(0, round(lmc * growth_rate))
+    predicted_carts_daily = max(0, round(predicted_carts / 30))
+    predicted_carts_weekly = max(0, round(predicted_carts / 4))
 
     if growth_pct > 50:
         trend_label = "Sangat Meningkat"
@@ -407,7 +473,8 @@ def predict_product(pid, month_views_override=None):
         trend_color = "#dc2626"
 
     breakdown = _get_month_breakdown(pid)
-    ratio = _views_per_sale_ratio(pid)
+    sale_ratio = _views_per_sale_ratio(pid)
+    cart_ratio = _views_per_cart_ratio(pid)
     cart_weight = _cart_token_weight(pid)
     buy_weight = _buy_token_weight(pid)
 
@@ -419,24 +486,33 @@ def predict_product(pid, month_views_override=None):
         "price": p["price"],
         "last_month_views": lmv,
         "last_month_sales": lms,
+        "last_month_carts": lmc,
         "last_month_revenue": lmr,
         "current_month_views": cmv,
         "current_month_views_base": cmv_base,
         "current_month_views_user": month_views_user,
+        # Konversi terpisah: penjualan vs keranjang
         "conversion_rate": round(conversion_rate * 100, 2),
+        "cart_conversion_rate": round(cart_conversion_rate * 100, 2),
         "growth_rate": round(growth_rate, 2),
         "growth_pct": growth_pct,
+        # Prediksi penjualan (rumus 1)
         "predicted_sales": predicted_sales,
         "predicted_daily": predicted_daily,
         "predicted_weekly": predicted_weekly,
         "predicted_revenue": predicted_revenue,
+        # Prediksi keranjang (rumus 2 — berbeda dari penjualan)
+        "predicted_carts": predicted_carts,
+        "predicted_carts_daily": predicted_carts_daily,
+        "predicted_carts_weekly": predicted_carts_weekly,
         "trend_label": trend_label,
         "trend_color": trend_color,
         "sp_qty": p["sp_qty"],
         "sp_rev": p["sp_rev"],
         "rating": p.get("rating", 4.5),
-        # Rasio views:beli & breakdown kontribusi user (untuk tampilan AI)
-        "views_per_sale_ratio": ratio,
+        # Rasio views:beli vs views:cart & breakdown kontribusi user
+        "views_per_sale_ratio": sale_ratio,
+        "views_per_cart_ratio": cart_ratio,
         "cart_token_weight": cart_weight,
         "buy_token_weight": buy_weight,
         "user_breakdown": breakdown,
