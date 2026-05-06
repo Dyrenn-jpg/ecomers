@@ -328,6 +328,106 @@ async function renderPrediction(){
     options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true},x:{ticks:{font:{size:10,weight:'bold'}}}}}
   });
   document.getElementById("live-pred-badge").textContent="🔴 LIVE · "+new Date().toLocaleTimeString("id-ID");
+
+  // Refresh chart aktivitas pengguna baru (data segar) untuk produk ini.
+  loadNewUserOptions().then(()=>renderNewUserChart());
+}
+
+// ══════════════════════════════════════════════
+// CHART AKTIVITAS PENGGUNA BARU — Prediksi AI
+// Memanggil /api/users/recent (dropdown) + /api/new_user_activity
+// (4 metrik: pencarian, views, keranjang, beli) yang DI-SCOPE ke user
+// terbaru → datanya selalu segar mengikuti pendaftaran/aktivitas baru.
+// ══════════════════════════════════════════════
+let _newUserOptionsLoaded = false;
+async function loadNewUserOptions(force=false){
+  if(_newUserOptionsLoaded && !force) return;
+  const sel = document.getElementById("new-user-select");
+  if(!sel) return;
+  try{
+    const data = await apiGet('/api/users/recent?limit=15');
+    const users = data.users || [];
+    sel.innerHTML = '<option value="">-- Pengguna terbaru (otomatis) --</option>' +
+      users.map(u => {
+        const name = u.display_name || u.username;
+        return `<option value="${u.id}">${name} (@${u.username})</option>`;
+      }).join('');
+    _newUserOptionsLoaded = true;
+  }catch(e){
+    console.warn('loadNewUserOptions failed', e);
+  }
+}
+
+async function renderNewUserChart(){
+  const pid = document.getElementById("pred-select")?.value;
+  if(!pid) return;
+  const uid = document.getElementById("new-user-select")?.value || '';
+  const url = `/api/new_user_activity?pid=${encodeURIComponent(pid)}` +
+              (uid ? `&user_id=${encodeURIComponent(uid)}` : '');
+  let data;
+  try{ data = await apiGet(url); }
+  catch(e){ console.warn('new-user activity error', e); return; }
+
+  const info = document.getElementById("new-user-info");
+  const u = data.user;
+  if(!u){
+    if(info) info.textContent = data.note || 'Belum ada pengguna terdaftar yang aktif.';
+  }else{
+    const dn = u.display_name || u.username;
+    const reg = u.created_at ? new Date(u.created_at).toLocaleString('id-ID') : '-';
+    if(info){
+      info.innerHTML = `Menampilkan aktivitas <b>${dn}</b> ` +
+        `(@${u.username}) · daftar: ${reg} · total aktivitas: <b>${fmtN(data.total||0)}</b> ` +
+        `· produk: <b>${data.product_name || pid}</b>`;
+    }
+  }
+
+  const m = data.metrics || {searches:0, views:0, carts:0, buys:0};
+  const labels = ["🔍 Pencarian", "👁 Views", "🛒 Keranjang", "💳 Beli"];
+  const values = [m.searches||0, m.views||0, m.carts||0, m.buys||0];
+  const colors = [
+    "rgba(99,102,241,0.85)",   // indigo - pencarian
+    "rgba(14,165,233,0.85)",   // sky - views
+    "rgba(245,158,11,0.85)",   // amber - keranjang
+    "rgba(34,197,94,0.85)",    // green - beli
+  ];
+
+  dc("newUser");
+  charts["newUser"] = new Chart(document.getElementById("chart-new-user"), {
+    type: "bar",
+    data: { labels, datasets: [{ label: "Aktivitas", data: values, backgroundColor: colors, borderRadius: 6 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.parsed.y} aktivitas` } },
+      },
+      scales: {
+        y: { beginAtZero: true, ticks: { precision: 0 } },
+        x: { ticks: { font: { size: 11, weight: 'bold' } } },
+      },
+    },
+  });
+
+  const cardWrap = document.getElementById("new-user-metrics");
+  if(cardWrap){
+    const cards = [
+      { lbl: "🔍 PENCARIAN", val: m.searches, color: "#6366f1", bg: "#eef2ff" },
+      { lbl: "👁 VIEWS",     val: m.views,    color: "#0ea5e9", bg: "#eff6ff" },
+      { lbl: "🛒 KERANJANG", val: m.carts,    color: "#f59e0b", bg: "#fffbeb" },
+      { lbl: "💳 BELI",      val: m.buys,     color: "#16a34a", bg: "#f0fdf4" },
+    ];
+    cardWrap.innerHTML = cards.map(c => `
+      <div style="background:${c.bg};border:1px solid ${c.color}33;border-radius:10px;padding:.55rem;text-align:center">
+        <div style="font-size:.62rem;color:var(--text3);font-weight:600">${c.lbl}</div>
+        <div style="font-size:1.1rem;font-weight:800;color:${c.color};font-family:'Space Grotesk'">${fmtN(c.val||0)}</div>
+      </div>
+    `).join("");
+  }
+
+  const badge = document.getElementById("new-user-badge");
+  if(badge) badge.textContent = "LIVE · " + new Date().toLocaleTimeString("id-ID");
 }
 
 // ══════════════════════════════════════════════

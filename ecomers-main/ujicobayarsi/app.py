@@ -1049,6 +1049,146 @@ def api_predict(pid):
         **pred, **{k: v for k, v in base_pred.items() if k not in pred},
     })
 
+
+# ══════════════════════════════════════════════════════════════════
+# CHART AKTIVITAS PENGGUNA BARU — untuk halaman Prediksi AI admin
+# Output: jumlah pencarian / views / keranjang / beli, di-scope ke
+# user yang baru daftar (atau user_id tertentu) sehingga datanya
+# selalu segar mengikuti aktivitas terbaru.
+# ══════════════════════════════════════════════════════════════════
+@app.route('/api/users/recent')
+@login_required(role='admin')
+def api_users_recent():
+    """Daftar pengguna terbaru (paling baru daftar) untuk dropdown chart."""
+    try:
+        limit = max(1, min(50, int(request.args.get('limit', 10))))
+    except (TypeError, ValueError):
+        limit = 10
+    conn = get_db()
+    rows = conn.execute(
+        """
+        SELECT id, username, display_name, role, created_at
+          FROM users
+         WHERE role = 'user'
+         ORDER BY id DESC
+         LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    conn.close()
+    return jsonify({
+        "users": [dict(r) for r in rows],
+        "count": len(rows),
+    })
+
+
+@app.route('/api/new_user_activity')
+@login_required(role='admin')
+def api_new_user_activity():
+    """Hitung aktivitas (search/views/cart/buy) untuk pengguna baru.
+
+    Query params:
+      pid     : opsional. Bila diisi, scope ke 1 produk (untuk Prediksi AI).
+      user_id : opsional. Bila kosong → ambil user 'user' yang baru daftar.
+
+    Selalu return objek lengkap (user info + 4 metrik) supaya frontend bisa
+    langsung pakai untuk Chart.js bar chart.
+    """
+    pid = (request.args.get('pid') or '').strip() or None
+    if pid and pid not in PRODUCTS:
+        return jsonify({"error": "Product not found"}), 404
+
+    raw_uid = request.args.get('user_id')
+    conn = get_db()
+
+    if raw_uid:
+        try:
+            user_id = int(raw_uid)
+        except ValueError:
+            conn.close()
+            return jsonify({"error": "user_id harus integer"}), 400
+        row = conn.execute(
+            "SELECT id, username, display_name, role, created_at "
+            "FROM users WHERE id = ? AND role = 'user'",
+            (user_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id, username, display_name, role, created_at "
+            "FROM users WHERE role = 'user' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    if not row:
+        conn.close()
+        return jsonify({
+            "user": None, "pid": pid,
+            "metrics": {"searches": 0, "views": 0, "carts": 0, "buys": 0},
+            "total": 0,
+            "note": "Belum ada pengguna terdaftar. Daftar via /login dulu.",
+        })
+
+    user = dict(row)
+    user_id = int(user["id"])
+
+    if pid:
+        searches = conn.execute(
+            """
+            SELECT COUNT(*) AS c
+              FROM search_product_log spl
+              JOIN searches s ON s.id = spl.search_id
+             WHERE spl.product_id = ? AND s.user_id = ?
+            """,
+            (pid, user_id),
+        ).fetchone()["c"]
+        views = conn.execute(
+            "SELECT COUNT(*) AS c FROM view_log "
+            "WHERE product_id = ? AND user_id = ?",
+            (pid, user_id),
+        ).fetchone()["c"]
+        carts = conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) AS c FROM cart_log "
+            "WHERE product_id = ? AND user_id = ? AND action = 'add'",
+            (pid, user_id),
+        ).fetchone()["c"]
+        buys = conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) AS c FROM cart_log "
+            "WHERE product_id = ? AND user_id = ? AND action = 'buy'",
+            (pid, user_id),
+        ).fetchone()["c"]
+    else:
+        searches = conn.execute(
+            "SELECT COUNT(*) AS c FROM searches WHERE user_id = ?", (user_id,)
+        ).fetchone()["c"]
+        views = conn.execute(
+            "SELECT COUNT(*) AS c FROM view_log WHERE user_id = ?", (user_id,)
+        ).fetchone()["c"]
+        carts = conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) AS c FROM cart_log "
+            "WHERE user_id = ? AND action = 'add'",
+            (user_id,),
+        ).fetchone()["c"]
+        buys = conn.execute(
+            "SELECT COALESCE(SUM(qty), 0) AS c FROM cart_log "
+            "WHERE user_id = ? AND action = 'buy'",
+            (user_id,),
+        ).fetchone()["c"]
+
+    conn.close()
+    metrics = {
+        "searches": int(searches or 0),
+        "views": int(views or 0),
+        "carts": int(carts or 0),
+        "buys": int(buys or 0),
+    }
+    return jsonify({
+        "user": user,
+        "pid": pid,
+        "product_name": PRODUCTS[pid]["name"] if pid else None,
+        "metrics": metrics,
+        "total": sum(metrics.values()),
+    })
+
+
 @app.route('/api/predict_all')
 def api_predict_all():
     """Get prediction summary for all categories"""

@@ -1,6 +1,6 @@
 ================================================================================
 DOKUMENTASI SISTEM YARSIMART — E-COMMERCE ANALYTICS & AI PREDICTION
-Versi: 7.0 (Mei 2026 — Login VCard + Rumus Prediksi Keranjang Terpisah)
+Versi: 7.1 (Mei 2026 — + Chart Aktivitas Pengguna Baru di Prediksi AI)
 ================================================================================
 
 Aplikasi   : YarsiMart (Shopee Indonesia Analytics Dashboard + Toko Live)
@@ -456,6 +456,25 @@ GET  /api/predict_all?cat=&store=&page=1&per_page=100
 GET  /api/category_summary          Aggregasi per kategori.
 GET  /api/store_summary             Aggregasi per toko.
 
+GET  /api/users/recent?limit=15  [auth=admin]
+                                    Daftar pengguna (role='user') yang paling
+                                    baru daftar — dipakai untuk dropdown chart
+                                    "Aktivitas Pengguna Baru" di Prediksi AI.
+
+GET  /api/new_user_activity?pid=<pid>&user_id=<uid>  [auth=admin]
+                                    Aktivitas pengguna baru (atau user_id ttt)
+                                    di-scope per produk (atau global jika pid
+                                    kosong). Mengembalikan 4 metrik:
+                                      searches  = jumlah search yang menampilkan
+                                                  produk ini (lewat
+                                                  search_product_log)
+                                      views     = COUNT(view_log)
+                                      carts     = SUM(qty) cart_log action='add'
+                                      buys      = SUM(qty) cart_log action='buy'
+                                    Dipakai oleh chart bar "Data Segar" di
+                                    halaman Prediksi AI — datanya selalu fresh
+                                    karena scope user yang baru daftar.
+
 ──────── AKSI USER (yang menggerakkan prediksi real-time) ──────────────
 POST /api/action  {pid, action: 'view'|'cart'|'buy', qty?}
                                     Increment counter sesuai aksi:
@@ -670,6 +689,13 @@ RESET DATA:
 ================================================================================
 11. CHANGELOG SINGKAT
 ================================================================================
+v7.1 (Mei 2026)
+  - Tambah chart "Aktivitas Pengguna Baru" di halaman Prediksi AI admin —
+    bar chart 4 metrik (pencarian, views, keranjang, beli) yang di-scope ke
+    user terbaru (atau pilihan via dropdown). Data selalu segar karena
+    mengikuti pendaftaran user terbaru.
+  - Endpoint baru: GET /api/users/recent + GET /api/new_user_activity.
+
 v7.0 (Mei 2026)
   - Rumus prediksi keranjang dipisah dari rumus prediksi penjualan.
   - Halaman login redesign jadi VCard dua-panel (info kiri + form kanan).
