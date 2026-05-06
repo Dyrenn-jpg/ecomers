@@ -155,6 +155,23 @@
               <div class="chart-wrap"><canvas id="chart-conversion"></canvas></div>
             </div>
           </div>
+
+          <!-- ═══ CHART AKTIVITAS PENGGUNA BARU (data segar) ═══ -->
+          <div class="chart-box" style="margin-top:1rem;border:1px solid #c7d2fe;background:linear-gradient(135deg,#eff6ff 0%,#f5f3ff 100%)">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;margin-bottom:.5rem">
+              <h4 style="margin:0">🆕 Aktivitas Pengguna Baru — <span style="color:#0ea5e9">Data Segar</span></h4>
+              <span id="new-user-badge" style="font-size:.62rem;background:#0ea5e9;color:#fff;padding:2px 8px;border-radius:99px;font-weight:600">LIVE</span>
+              <div style="margin-left:auto;display:flex;gap:.45rem;align-items:center">
+                <label for="new-user-select" style="font-size:.72rem;color:var(--text2);font-weight:600">Pengguna:</label>
+                <select id="new-user-select" onchange="renderNewUserChart()" style="font-size:.78rem;padding:.35rem .55rem;border-radius:7px;border:1px solid var(--border);min-width:200px">
+                  <option value="">-- Pengguna terbaru --</option>
+                </select>
+              </div>
+            </div>
+            <p id="new-user-info" style="font-size:.72rem;color:var(--text3);margin:.15rem 0 .65rem">Memuat data pengguna baru...</p>
+            <div class="chart-wrap" style="position:relative;background:#fff;border-radius:10px;padding:.6rem"><canvas id="chart-new-user"></canvas></div>
+            <div id="new-user-metrics" style="display:grid;grid-template-columns:repeat(4,1fr);gap:.4rem;margin-top:.6rem"></div>
+          </div>
         </div>
         <div id="pred-empty" style="text-align:center;padding:3rem;color:var(--text3)">
           <div style="font-size:3rem;margin-bottom:.7rem">🔮</div>
